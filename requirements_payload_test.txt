@@ -1,4 +1,5 @@
 # Test runner dependencies. The sample integration declares its own requirements.
+# Packages that Home Assistant pins exactly (for example PyYAML) are owned by the HA
+# distribution installed through the test plugin; do not pin them here (DEP-07).
 -r templates/integration/requirements_test.txt
 -r requirements_tools.txt
-PyYAML==6.0.3
