@@ -140,7 +140,11 @@ def main():
     if constraints:
         arguments += ["-c", constraints]
     pip(*arguments)
+    profile = os.environ.get("INPUT_TEST_PROFILE", "unit")
     names = os.environ.get("INPUT_HA_COMPONENTS", "").split()
+    # The HA test plugin patches Bluetooth libraries that only HA's manifest pins.
+    if profile == "ha" and "bluetooth" not in names:
+        names.append("bluetooth")
     if names:
         spec = importlib.util.find_spec("homeassistant")
         if spec is None or not spec.submodule_search_locations:
@@ -155,7 +159,6 @@ def main():
         actual = Version(importlib.metadata.version(name))
         if actual != version:
             raise ValueError(f"Minimum not installed: {name} {actual} != {version}")
-    profile = os.environ.get("INPUT_TEST_PROFILE", "unit")
     ha_version, plugin_version = environment_versions(profile)
     expected_ha = expected_ha_version(profile, os.environ.get("INPUT_EXPECTED_HA_VERSION", ""))
     if expected_ha and (
