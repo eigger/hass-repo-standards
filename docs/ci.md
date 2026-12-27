@@ -18,7 +18,7 @@
 
 ## 실행과 결과
 
-**CI-02 필수**: 공용 caller의 파일명·표시 이름·실행 조건은 중앙 템플릿을 의무 적용합니다. 기본 브랜치 이름은 실제 원격 메타데이터에서 읽습니다. 아래 조건은 기존 동작을 유지하며 PR 대상 브랜치를 제한하거나 문서 변경을 paths 필터로 제외하지 않습니다. 태그 push를 별도 실행 조건으로 추가하지 않습니다. cron은 UTC이며 중앙 템플릿의 예약식을 유지합니다.
+**CI-02 필수**: 공용 caller의 파일명·표시 이름·실행 조건은 중앙 템플릿을 의무 적용합니다. 기본 브랜치 이름은 실제 원격 메타데이터에서 읽습니다. 아래 조건은 기존 동작을 유지하며 PR 대상 브랜치를 제한하거나 문서 변경을 paths 필터로 제외하지 않습니다. 테스트 생략은 caller의 실행 조건이 아니라 공용 `python-tests.yml` 안에서 step 단위로 판정합니다([테스트 생략](#테스트-생략)). 태그 push를 별도 실행 조건으로 추가하지 않습니다. cron은 UTC이며 중앙 템플릿의 예약식을 유지합니다.
 
 | 파일명 | 표시 이름 | 실행 조건 |
 |---|---|---|
@@ -31,7 +31,24 @@
 
 **CI-03 필수**: 검증 workflow는 `permissions: contents: read`, checkout은 `persist-credentials: false`, 각 job에 timeout을 둡니다. 취소 가능한 검증에는 workflow+ref concurrency를 둡니다. dependency updater에는 취소하지 않는 별도 그룹을 둡니다. write 권한은 PR 생성/릴리스 job에만 줍니다.
 
-**CI-04 필수**: 정상 lint/test를 `continue-on-error`, `|| true`, 항상 성공하는 wrapper로 숨기지 않습니다. lint와 test는 의존성이 없다면 병렬 실행합니다. optional matrix는 필수 검사를 대체하지 않습니다. required checks 변경은 채택 PR에 기록합니다. paths 필터로 필수 체크가 영구 Pending이 되는 구성을 피합니다.
+**CI-04 필수**: 정상 lint/test를 `continue-on-error`, `|| true`, 항상 성공하는 wrapper로 숨기지 않습니다. lint와 test는 의존성이 없다면 병렬 실행합니다. optional matrix는 필수 검사를 대체하지 않습니다. required checks 변경은 채택 PR에 기록합니다. paths 필터로 필수 체크가 영구 Pending이 되는 구성을 피합니다. 아래 [테스트 생략](#테스트-생략)은 실패를 숨기는 wrapper가 아니며, 실행하지 않은 테스트를 PASS 증거로 기록하지 않습니다.
+
+### 테스트 생략
+
+`python-tests.yml`은 job과 check 이름을 유지한 채 필요 없는 설치·pytest step만 생략하고 job summary에 사유를 남깁니다. lint는 항상 실행합니다. PR은 merge commit과 `HEAD^1`, push는 `github.event.before`와 `HEAD`를 rename 감지 없이 비교합니다.
+
+| 바뀐 내용 | 전체 pytest | 예제 검사 |
+|---|---|---|
+| `docs/**`의 Markdown·이미지, 루트 `*.md`, `examples/**` | 생략 | payload contract(대상 통합)와 `docs-pytest-args` |
+| 통합 `manifest.json`의 `version` 값만 | 생략 | 생략 |
+| 그 밖의 파일이 하나라도 있음 | 실행 | 전체 실행에 포함 |
+| 빈 비교, 이전 commit 없음·조회 실패, force push, `workflow_dispatch`, `schedule`, 기타 이벤트 | 실행 | 전체 실행에 포함 |
+
+- `docs-pytest-args`는 문서·README·예제를 읽는 리포 자체 테스트를 지정합니다(예: `tests/components/<domain>/test_payload_limits.py -v`). 지정하지 않은 리포의 그런 테스트는 문서만 바뀐 실행에서 돌지 않습니다. 필요한 리포는 반드시 지정합니다. 입력은 이를 지원하는 중앙 참조와 같은 변경 또는 그 뒤에 추가합니다.
+- `examples/**`를 검사할 수 있는 것은 `docs-pytest-args`, 그리고 `examples/payload/**`에 대한 payload contract뿐입니다. 검사할 수 없는 예제 변경은 전체 pytest를 실행합니다. marker가 붙은 imagespec requirement만 있으면 payload contract를 사용할 수 있는 것으로 보지 않습니다.
+- **PR에서 통과한 merge**: 코드가 바뀐 push라도 다음을 모두 확인하면 생략합니다. push commit이 같은 base 브랜치에 merge된 PR 하나의 merge commit이고, git tree가 PR head와 같고, 그 head의 최신 같은 workflow PR 실행 전체가 success이며, 같은 job 이름(shard 포함)의 모든 job에서 `Run tests` step이 실제로 success입니다. 생략되어 성공한 job은 근거가 아닙니다. base가 앞서 있어 tree가 다르거나, 직접 push이거나, API 조회가 실패·거부(private 리포 등)하면 실행합니다. caller 권한은 `contents: read` 그대로입니다. job summary에 PR 번호·tree SHA·실행 URL을 기록합니다.
+- 생략하면 main에서 의존성 새 릴리스로 인한 환경 변화(drift)를 그 push에서 발견하지 못합니다. 다음 코드 변경 PR 또는 수동 `Tests` 실행에서 확인합니다.
+- `skip-non-code-changes: false`는 위 생략을 모두 끕니다. caller가 job 자체를 조건부로 생략하는 리포 고유 구성은 이 판정과 별개입니다.
 
 **CI-05 필수**: 외부 action은 검토한 full SHA로 참조하고 외부 action 버전 또는 검토한 커밋 설명을 주석으로 붙입니다. 중앙 workflow/action은 기존 full SHA 또는 기록된 immutable exact release tag만 사용합니다. release tag caller는 `.hass-standards.json`의 단일 descriptor와 STANDARDS의 release/resolved SHA가 일치해야 하며 `standards-ref`·별도 중앙 도구 checkout은 resolved full SHA를 사용합니다. 매 실행 release/`latest`를 조회하거나 branch·moving major/minor tag로 fallback하지 않습니다. Dependabot으로 갱신합니다. SHA 고정이 action 내부 Docker 이미지까지 고정하는 것은 아닙니다. HACS/Hassfest는 upstream 이미지가 바뀔 수 있는 validator이며 schedule로 변화를 탐지합니다. 완전한 재현 환경은 별도 image digest 정책이 필요합니다.
 
@@ -51,9 +68,9 @@
 
 **CI-10 필수**: GITHUB_TOKEN으로 만든 PR의 push/PR 이벤트가 다른 workflow를 자동 실행한다고 가정하지 않습니다. 공통 updater는 변경한 tree에서 선택 package의 정확한 새 하한과 지정한 검증을 먼저 실행하며, 추가 required checks는 명시 dispatch 또는 GitHub App 토큰 등 별도 운영 방식으로 충족합니다. 선택형 manifest controller는 검사한 고정 head의 고유 validation ref에서 모든 PR validator를 dispatch하고 새 exact-head 실행의 성공을 기다립니다. dispatch 실패를 경고만 하고 모든 검증이 끝났다고 표시하지 않습니다. 본 구현은 PAT/App 비밀키를 요구하지 않습니다.
 
-**CI-11 필수**: release는 검증한 같은 commit/tag에서 수행하고 별도 job만 contents:write를 받습니다. 산출물·manifest·tag 일치를 확인합니다. 이 공통 규칙 리포는 통합의 기존 릴리스에 ZIP asset을 첨부하는 중앙 action·caller를 제공합니다. 태그·릴리스 발행과 버전 변경은 자동화하지 않으며 [릴리스 계약](releases.md#zip-릴리스-첨부)을 따릅니다.
+**CI-11 필수**: release는 검증한 같은 commit/tag에서 수행하고 별도 job만 contents:write를 받습니다. 산출물·manifest·tag 일치를 확인합니다. release commit의 Tests 성공이 [테스트 생략](#테스트-생략)에 의한 것이면 그 자체는 회귀 증거가 아닙니다. summary의 PR 실행 또는 마지막 코드 변경에서 전체 테스트가 실제로 성공했는지 확인합니다. 직접 push의 실패·취소(`cancel-in-progress`) 뒤 문서·버전 commit은 성공으로 표시될 수 있으므로, 근거가 없으면 `Tests`를 수동 실행합니다. 이 공통 규칙 리포는 통합의 기존 릴리스에 ZIP asset을 첨부하는 중앙 action·caller를 제공합니다. 태그·릴리스 발행과 버전 변경은 자동화하지 않으며 [릴리스 계약](releases.md#zip-릴리스-첨부)을 따릅니다.
 
-**CI-12 필수**: 테스트 의존성 추가·업데이트 PR도 [실제 HA 테스트 기준](testing.md)과 [의존성 추가 절차](dependencies.md)를 따릅니다. HA 패키지 설치·환경 summary·stub 테스트의 성공만으로 통합 검증을 완료하지 않습니다. 필요한 HA 구성요소와 package 요구사항을 설치하고 실제 entry·플랫폼 테스트를 실행합니다.
+**CI-12 필수**: 테스트 의존성 추가·업데이트 PR도 [실제 HA 테스트 기준](testing.md)과 [의존성 추가 절차](dependencies.md)를 따릅니다. HA 패키지 설치·환경 summary·stub 테스트의 성공만으로 통합 검증을 완료하지 않습니다. 필요한 HA 구성요소와 package 요구사항을 설치하고 실제 entry·플랫폼 테스트를 실행합니다. [테스트 생략](#테스트-생략)으로 성공한 check는 이 검증의 증거가 아닙니다.
 
 현재 테스트의 Python·HA·플러그인을 최신화해도 지원 최소 메타데이터와 최소 검증 job은 유지합니다. 최신 환경의 실패는 호환성을 수정하여 재검증하고, 새 API 등 확인한 구버전 비호환 근거와 별도 명시적 사용자 승인 없이 최소 지원 상향으로 우회하지 않습니다.
 
@@ -73,7 +90,7 @@ Standards caller는 중앙 `actions/check-standards`을 사용해 README 관리 
 
 standalone standards job은 대상 소스·테스트 문법을 읽을 수 있는 Python으로 실행합니다. 중앙 caller 예제는 Python 3.14이며 로컬 검사기도 대상 통합의 문법과 같거나 더 최신인 Python을 사용합니다. 이는 검사 도구 환경이며 지원 최소 HA/Python·최소 테스트 환경의 변경 근거가 아닙니다. 중앙 도구 자체의 단위 테스트 Python 3.9 호환성과 대상 소스 파싱 조건은 별개입니다.
 
-imagespec 사용 통합의 DOC-08 정적 문서 검사는 Validate에서, 실제 예제 실행 계약은 각 필수 `ha` Tests 환경과 의존성 업데이트 검증에서 수행합니다. caller의 `standards-ref`는 reusable workflow의 검토 full SHA와 같아야 합니다. 중앙 도구는 예약된 별도 `.hass-standards-tools` 경로로 같은 SHA를 checkout하며 해당 경로가 이미 있으면 caller 파일을 덮지 않고 실패합니다. 기존 caller checkout·설치 버전을 유지하고 `actions/check-payload`는 `github.action_path`의 중앙 plugin을 실행합니다. 기기 action을 dispatch하지 않으며 skip/xfail/deselect·설치만 성공·caller 자체 PASS 테스트로 계약 실행을 대체하지 않습니다. 자세한 fixture·메타데이터 계약은 [payload 작성 규칙](payload-documentation.md)을 따릅니다.
+imagespec 사용 통합의 DOC-08 정적 문서 검사는 Validate에서, 실제 예제 실행 계약은 각 필수 `ha` Tests 환경과 의존성 업데이트 검증에서 수행합니다([테스트 생략](#테스트-생략)의 버전 전용 변경·PR 통과 merge 제외). caller의 `standards-ref`는 reusable workflow의 검토 full SHA와 같아야 합니다. 중앙 도구는 예약된 별도 `.hass-standards-tools` 경로로 같은 SHA를 checkout하며 해당 경로가 이미 있으면 caller 파일을 덮지 않고 실패합니다. 기존 caller checkout·설치 버전을 유지하고 `actions/check-payload`는 `github.action_path`의 중앙 plugin을 실행합니다. 기기 action을 dispatch하지 않으며 skip/xfail/deselect·설치만 성공·caller 자체 PASS 테스트로 계약 실행을 대체하지 않습니다. 자세한 fixture·메타데이터 계약은 [payload 작성 규칙](payload-documentation.md)을 따릅니다.
 
 DOC-08 적용 대상이라도 개별 matrix에서 imagespec requirement marker가 비활성이면 해당 계약은 N/A·버전 검증 없음으로 명시합니다. 그 job은 중앙 도구 checkout/계약만 생략하고 일반 HA 회귀 검사는 정확한 관리 scaffold만 제외하고 계속합니다. 정적 current/정확한 하한 coverage는 선언한 Python matrix에서 marker 활성 근거가 있는 job만 인정하며 patch 조건의 python_full_version은 실제 patch가 명시된 호환 환경으로 입증해야 합니다. 다른 활성 환경의 계약 실행은 여전히 필수입니다. 활성 환경의 패키지 누락·필수 예제 미실행은 실패이며 marker를 바꾸거나 추가 설치해 숨기지 않습니다.
 
