@@ -1,8 +1,9 @@
 # Changelog
 
-## 미발행
+## v1.3.4 — 2026-12-28
 
 - Python 환경 action의 `ha` profile은 설치한 HA의 `bluetooth` 구성요소 requirements를 항상 함께 설치합니다. 상한 없는 `habluetooth`의 새 릴리스가 테스트 플러그인의 Bluetooth fixture를 깨뜨리던 문제를 수정합니다. `habluetooth` 등을 HA pin과 다르게 고정한 소비자는 resolver 충돌이 발생합니다. 중앙 release 참조를 갱신해야 reusable workflow에 적용됩니다.
+- 재사용 workflow `python-tests.yml`·`dependency-update.yml`의 내부 `actions/python-environment` pin을 위 수정이 포함된 `99daf3cca374fc6474ea6a3262abb8649380c34e`로 갱신합니다. caller 입력·권한과 지원 최소는 바뀌지 않습니다.
 
 ## v1.3.1 — 2026-11-16
 
