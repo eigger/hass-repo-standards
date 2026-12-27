@@ -35,7 +35,7 @@
 
 ### 테스트 생략
 
-`python-tests.yml`은 job과 check 이름을 유지한 채 필요 없는 설치·pytest step만 생략하고 job summary에 사유를 남깁니다. lint는 항상 실행합니다. PR은 merge commit과 `HEAD^1`, push는 `github.event.before`와 `HEAD`를 rename 감지 없이 비교합니다.
+`python-tests.yml`은 job과 check 이름을 유지한 채 필요 없는 설치·pytest step만 생략하고 job summary에 사유를 남깁니다. lint는 항상 실행합니다. PR은 merge commit과 `HEAD^1`, push는 `github.event.before`와 `HEAD`를 rename 감지 없이 비교합니다. push의 문서·예제·버전 생략은 이전 코드의 실제 테스트 결과가 있을 때만 적용합니다(아래).
 
 | 바뀐 내용 | 전체 pytest | 예제 검사 |
 |---|---|---|
@@ -44,9 +44,10 @@
 | 그 밖의 파일이 하나라도 있음 | 실행 | 전체 실행에 포함 |
 | 빈 비교, 이전 commit 없음·조회 실패, force push, `workflow_dispatch`, `schedule`, 기타 이벤트 | 실행 | 전체 실행에 포함 |
 
-- `docs-pytest-args`는 문서·README·예제를 읽는 리포 자체 테스트를 지정합니다(예: `tests/components/<domain>/test_payload_limits.py -v`). 지정하지 않은 리포의 그런 테스트는 문서만 바뀐 실행에서 돌지 않습니다. 필요한 리포는 반드시 지정합니다. 입력은 이를 지원하는 중앙 참조와 같은 변경 또는 그 뒤에 추가합니다.
+- `docs-pytest-args`에는 문서·README·`examples/**`를 읽는 리포 자체 테스트를 **전부** 지정합니다. 빠뜨린 테스트는 그런 변경에서 돌지 않습니다(hass-ble-esl 예: `tests/components/ble_esl/test_payload_limits.py tests/components/ble_esl/test_examples.py -v`). 지정하지 않은 리포의 그런 테스트는 문서만 바뀐 실행에서 돌지 않습니다. 필요한 리포는 반드시 지정합니다. 입력은 이를 지원하는 중앙 참조와 같은 변경 또는 그 뒤에 추가합니다.
 - `examples/**`를 검사할 수 있는 것은 `docs-pytest-args`, 그리고 `examples/payload/**`에 대한 payload contract뿐입니다. 검사할 수 없는 예제 변경은 전체 pytest를 실행합니다. marker가 붙은 imagespec requirement만 있으면 payload contract를 사용할 수 있는 것으로 보지 않습니다.
-- **PR에서 통과한 merge**: 코드가 바뀐 push라도 다음을 모두 확인하면 생략합니다. push commit이 같은 base 브랜치에 merge된 PR 하나의 merge commit이고, git tree가 PR head와 같고, 그 head의 최신 같은 workflow PR 실행 전체가 success이며, 같은 job 이름(shard 포함)의 모든 job에서 `Run tests` step이 실제로 success입니다. 생략되어 성공한 job은 근거가 아닙니다. base가 앞서 있어 tree가 다르거나, 직접 push이거나, API 조회가 실패·거부(private 리포 등)하면 실행합니다. caller 권한은 `contents: read` 그대로입니다. job summary에 PR 번호·tree SHA·실행 URL을 기록합니다.
+- **PR에서 통과한 merge**: 코드가 바뀐 push라도 다음을 모두 확인하면 생략합니다. push commit이 같은 base 브랜치에 merge된 PR 하나의 merge commit이고, git tree가 PR head와 같고, PR head가 merge commit의 첫 부모(당시 base)를 포함하고, 그 head의 최신 같은 workflow PR 실행 전체가 success이며, 같은 이름(matrix·shard별 이름)의 모든 job에서 `Run tests` step이 실제로 success입니다. 생략되어 성공한 job은 근거가 아닙니다. PR branch가 base를 포함하지 않거나 tree가 다르거나, 직접 push이거나, API 조회가 실패·거부(private 리포 등)하면 실행합니다. caller 권한은 `contents: read` 그대로입니다. job summary에 PR 번호·tree SHA·실행 URL을 기록합니다.
+- **이전 코드의 검증**: push에서 문서·예제·버전 변경만으로 생략하려면 `before`가 실제로 검증되어야 합니다. 같은 workflow의 push·`workflow_dispatch`·`schedule` 실행에서 `Run tests` step이 실제 success였거나, 위 PR 통과 merge 조건을 만족해야 합니다. 생략되어 성공한 실행은 근거가 아닙니다. 근거가 없고 그 commit이 코드를 바꾸지 않았으면 첫 부모로 거슬러 올라가며(최대 10개) 확인합니다. 코드를 바꾼 미검증 commit, 최신 실행이 실패한 commit, 조회 실패를 만나면 전체 실행합니다. 문서 검사는 근거 commit 이후의 변경 전체를 기준으로 합니다. 따라서 깨진 직접 코드 push 뒤의 버전 commit은 전체 테스트를 실행하고, merge 직후의 버전 commit은 PR 실행을 근거로 생략합니다. API를 조회할 수 없는 리포는 push마다 전체 실행합니다. PR 실행의 판정은 base 검증 여부와 무관합니다.
 - 생략하면 main에서 의존성 새 릴리스로 인한 환경 변화(drift)를 그 push에서 발견하지 못합니다. 다음 코드 변경 PR 또는 수동 `Tests` 실행에서 확인합니다.
 - `skip-non-code-changes: false`는 위 생략을 모두 끕니다. caller가 job 자체를 조건부로 생략하는 리포 고유 구성은 이 판정과 별개입니다.
 
@@ -68,7 +69,7 @@
 
 **CI-10 필수**: GITHUB_TOKEN으로 만든 PR의 push/PR 이벤트가 다른 workflow를 자동 실행한다고 가정하지 않습니다. 공통 updater는 변경한 tree에서 선택 package의 정확한 새 하한과 지정한 검증을 먼저 실행하며, 추가 required checks는 명시 dispatch 또는 GitHub App 토큰 등 별도 운영 방식으로 충족합니다. 선택형 manifest controller는 검사한 고정 head의 고유 validation ref에서 모든 PR validator를 dispatch하고 새 exact-head 실행의 성공을 기다립니다. dispatch 실패를 경고만 하고 모든 검증이 끝났다고 표시하지 않습니다. 본 구현은 PAT/App 비밀키를 요구하지 않습니다.
 
-**CI-11 필수**: release는 검증한 같은 commit/tag에서 수행하고 별도 job만 contents:write를 받습니다. 산출물·manifest·tag 일치를 확인합니다. release commit의 Tests 성공이 [테스트 생략](#테스트-생략)에 의한 것이면 그 자체는 회귀 증거가 아닙니다. summary의 PR 실행 또는 마지막 코드 변경에서 전체 테스트가 실제로 성공했는지 확인합니다. 직접 push의 실패·취소(`cancel-in-progress`) 뒤 문서·버전 commit은 성공으로 표시될 수 있으므로, 근거가 없으면 `Tests`를 수동 실행합니다. 이 공통 규칙 리포는 통합의 기존 릴리스에 ZIP asset을 첨부하는 중앙 action·caller를 제공합니다. 태그·릴리스 발행과 버전 변경은 자동화하지 않으며 [릴리스 계약](releases.md#zip-릴리스-첨부)을 따릅니다.
+**CI-11 필수**: release는 검증한 같은 commit/tag에서 수행하고 별도 job만 contents:write를 받습니다. 산출물·manifest·tag 일치를 확인합니다. release commit의 Tests 성공이 [테스트 생략](#테스트-생략)에 의한 것이면 job summary에 기록된 실제 테스트 실행(PR 또는 이전 commit)을 release 증거로 연결합니다. 생략 성공 자체는 회귀 증거가 아닙니다. 이 공통 규칙 리포는 통합의 기존 릴리스에 ZIP asset을 첨부하는 중앙 action·caller를 제공합니다. 태그·릴리스 발행과 버전 변경은 자동화하지 않으며 [릴리스 계약](releases.md#zip-릴리스-첨부)을 따릅니다.
 
 **CI-12 필수**: 테스트 의존성 추가·업데이트 PR도 [실제 HA 테스트 기준](testing.md)과 [의존성 추가 절차](dependencies.md)를 따릅니다. HA 패키지 설치·환경 summary·stub 테스트의 성공만으로 통합 검증을 완료하지 않습니다. 필요한 HA 구성요소와 package 요구사항을 설치하고 실제 entry·플랫폼 테스트를 실행합니다. [테스트 생략](#테스트-생략)으로 성공한 check는 이 검증의 증거가 아닙니다.
 

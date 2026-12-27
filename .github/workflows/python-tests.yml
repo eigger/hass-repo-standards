@@ -125,11 +125,12 @@ jobs:
         GH_TOKEN: ${{ github.token }}
       run: |
         python3 - <<'CHANGES'
-        import ast, json, os, re, subprocess, urllib.request
+        import ast, functools, json, os, re, subprocess, urllib.request
         from pathlib import Path
 
         DOCS = (".md", ".markdown", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
         TEST_STEP = "Run tests"
+        HISTORY = 10
 
         def git(*args):
             return subprocess.check_output(["git", *args])
@@ -144,7 +145,7 @@ jobs:
                 before = os.environ["BEFORE"]
                 if os.environ["FORCED"] == "true" or not re.fullmatch(r"[0-9a-f]{40}", before) or not before.strip("0"):
                     raise ValueError("push has no usable previous commit")
-                git("fetch", "--quiet", "--no-tags", "--depth=1", "origin", before)
+                git("fetch", "--quiet", "--no-tags", "--depth=" + str(HISTORY + 1), "origin", before)
                 return before
             raise ValueError(event + " always runs the tests")
 
@@ -177,9 +178,8 @@ jobs:
                         return True
             return False
 
-        def decide():
-            base = base_commit()
-            output = git("diff", "--name-only", "--no-renames", "-z", base, "HEAD", "--")
+        def classify(base, ref):
+            output = git("diff", "--name-only", "--no-renames", "-z", base, ref, "--")
             paths = [os.fsdecode(p) for p in output.split(b"\0") if p]
             if not paths:
                 return True, False, "the comparison is empty"
@@ -192,7 +192,7 @@ jobs:
                     docs.append(path)
                 elif path.startswith("examples/"):
                     examples.append(path)
-                elif path != manifest or manifest_without_version(base, path) != manifest_without_version("HEAD", path):
+                elif path != manifest or manifest_without_version(base, path) != manifest_without_version(ref, path):
                     return True, False, "code, test or configuration files changed"
             if not docs and not examples:
                 return False, False, "only the integration manifest version changed"
@@ -222,44 +222,92 @@ jobs:
                     return found
                 page += 1
 
-        def passed_on_pull_request():
-            # A merge commit with the same tree as a PR head whose tests really ran and passed.
-            ref = os.environ["GITHUB_REF"]
-            if os.environ["EVENT_NAME"] != "push" or os.environ["FORCED"] == "true" or not ref.startswith("refs/heads/"):
-                return None
-            sha = os.environ["GITHUB_SHA"]
-            tree = git("rev-parse", "HEAD^{tree}").decode().strip()
+        @functools.lru_cache(maxsize=None)
+        def this_job():
+            current = jobs(os.environ["GITHUB_RUN_ID"])
+            names = [j["name"] for j in current if str(j["id"]) == os.environ["CHECK_RUN_ID"]]
+            if len(names) != 1:
+                raise ValueError("cannot identify this job in the run")
+            workflow = api("/actions/runs/" + os.environ["GITHUB_RUN_ID"])["workflow_id"]
+            return workflow, names[0], sum(j["name"] == names[0] for j in current)
+
+        def workflow_runs(commit, query=""):
+            path = "/actions/workflows/" + str(this_job()[0]) + "/runs?head_sha=" + commit + "&per_page=100" + query
+            return [
+                r for r in api(path)["workflow_runs"]
+                if r["head_sha"] == commit and str(r["id"]) != os.environ["GITHUB_RUN_ID"]
+            ]
+
+        def really_tested(run):
+            # A successful run proves nothing for a job that skipped its test step.
+            if run["status"] != "completed" or run["conclusion"] != "success":
+                return False
+            _, name, count = this_job()
+            same = [j for j in jobs(run["id"]) if j["name"] == name]
+            return len(same) >= count and all(
+                j["conclusion"] == "success"
+                and any(s["name"] == TEST_STEP and s["conclusion"] == "success" for s in j["steps"])
+                for j in same
+            )
+
+        def pull_request_proof(commit):
+            # A merge commit with the same tree as a PR head that contained the base and passed.
+            branch = os.environ["GITHUB_REF"][len("refs/heads/"):]
             pulls = [
-                p for p in api("/commits/" + sha + "/pulls?per_page=100")
-                if p["merged_at"] and p["merge_commit_sha"] == sha
-                and p["base"]["ref"] == ref[len("refs/heads/"):]
+                p for p in api("/commits/" + commit + "/pulls?per_page=100")
+                if p["merged_at"] and p["merge_commit_sha"] == commit
+                and p["base"]["ref"] == branch
                 and p["base"]["repo"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
             ]
             if len(pulls) != 1:
                 return None
             head = pulls[0]["head"]["sha"]
-            if api("/git/commits/" + head)["tree"]["sha"] != tree:
+            merged = api("/git/commits/" + commit)
+            if api("/git/commits/" + head)["tree"]["sha"] != merged["tree"]["sha"]:
                 return None
-            current = jobs(os.environ["GITHUB_RUN_ID"])
-            names = [j["name"] for j in current if str(j["id"]) == os.environ["CHECK_RUN_ID"]]
-            if len(names) != 1:
+            if api("/compare/" + merged["parents"][0]["sha"] + "..." + head)["status"] not in ("ahead", "identical"):
                 return None
-            workflow = api("/actions/runs/" + os.environ["GITHUB_RUN_ID"])["workflow_id"]
-            runs = api("/actions/workflows/" + str(workflow) + "/runs?event=pull_request&head_sha=" + head + "&per_page=100")["workflow_runs"]
-            if not runs:
+            runs = workflow_runs(head, "&event=pull_request")
+            run = max(runs, key=lambda r: r["id"]) if runs else None
+            if run is None or not really_tested(run):
                 return None
-            run = max(runs, key=lambda r: r["id"])
-            if run["head_sha"] != head or run["status"] != "completed" or run["conclusion"] != "success":
-                return None
-            same = [j for j in jobs(run["id"]) if j["name"] == names[0]]
-            # Shards share one name. A job that skipped its test step proves nothing.
-            if len(same) < sum(j["name"] == names[0] for j in current) or not all(
-                j["conclusion"] == "success"
-                and any(s["name"] == TEST_STEP and s["conclusion"] == "success" for s in j["steps"])
-                for j in same
-            ):
-                return None
-            return "tree " + tree + " already passed the tests on PR #" + str(pulls[0]["number"]) + " (" + run["html_url"] + ")"
+            return "tree " + merged["tree"]["sha"] + " passed the tests on PR #" + str(pulls[0]["number"]) + " (" + run["html_url"] + ")"
+
+        def tested(commit):
+            # PR runs test a merge with their base, so only other events speak for a commit directly.
+            runs = [r for r in workflow_runs(commit) if r["event"] in ("push", "workflow_dispatch", "schedule")]
+            if runs:
+                run = max(runs, key=lambda r: r["id"])
+                if run["conclusion"] in ("failure", "timed_out", "startup_failure"):
+                    raise ValueError("the latest run of " + commit + " failed (" + run["html_url"] + ")")
+                if really_tested(run):
+                    return "commit " + commit + " passed the tests (" + run["html_url"] + ")"
+            return pull_request_proof(commit)
+
+        def last_tested(commit):
+            # Walk back over commits that changed no code until one has a real test result.
+            for _ in range(HISTORY):
+                proof = tested(commit)
+                if proof:
+                    return commit, proof
+                parent = git("rev-parse", commit + "^1").decode().strip()
+                if git("rev-parse", parent + "^{tree}") != git("rev-parse", commit + "^{tree}") and classify(parent, commit)[0]:
+                    break
+                commit = parent
+            raise ValueError("no test result vouches for the code before this push")
+
+        def decide():
+            base = base_commit()
+            result = classify(base, "HEAD")
+            if result[0] or os.environ["EVENT_NAME"] != "push":
+                return result
+            try:
+                commit, proof = last_tested(git("rev-parse", base).decode().strip())
+            except Exception as err:
+                return True, False, "cannot skip: " + str(err)
+            # Documentation checks cover everything since the code was last tested.
+            run_tests, doc_checks, reason = classify(commit, "HEAD")
+            return run_tests, doc_checks, reason + "; " + proof
 
         run_tests, doc_checks, reason = True, False, "skip-non-code-changes is disabled"
         if os.environ["SKIP_NON_CODE"] == "true":
@@ -269,7 +317,13 @@ jobs:
                 reason = "change detection: " + str(err)
             if run_tests:
                 try:
-                    proof = passed_on_pull_request()
+                    proof = None
+                    if (
+                        os.environ["EVENT_NAME"] == "push"
+                        and os.environ["FORCED"] != "true"
+                        and os.environ["GITHUB_REF"].startswith("refs/heads/")
+                    ):
+                        proof = pull_request_proof(os.environ["GITHUB_SHA"])
                     if proof:
                         run_tests, reason = False, proof
                 except Exception as err:

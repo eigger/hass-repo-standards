@@ -27,6 +27,29 @@ def manifest(version="1.0.0", requirements=()):
     return json.dumps({"domain": "example", "version": version, "requirements": list(requirements)})
 
 
+def github_answer(path, sha):
+    if path == "/actions/runs/10":
+        return {"workflow_id": 5}
+    if path.startswith("/actions/workflows/5/runs?head_sha="):
+        commit = path.split("head_sha=")[1].split("&")[0]
+        return {"workflow_runs": [run_record(commit)]}
+    if path.startswith("/actions/runs/"):
+        return {"jobs": [job()], "total_count": 1}
+    raise OSError("unexpected " + path)
+
+
+def run_record(commit, identifier=9, **changes):
+    return {
+        "id": identifier,
+        "event": "push",
+        "head_sha": commit,
+        "status": "completed",
+        "conclusion": "success",
+        "html_url": "https://example.invalid/" + str(identifier),
+        **changes,
+    }
+
+
 def job(identifier=1, conclusion="success", step="success", name=NAME):
     return {
         "id": identifier,
@@ -78,6 +101,7 @@ class Detection(unittest.TestCase):
         skip="true",
         forced="false",
         base_files=None,
+        history=(),
     ):
         base = self.commit(
             {
@@ -86,6 +110,10 @@ class Detection(unittest.TestCase):
                 **(base_files or {}),
             }
         )
+        self.commits = [base]
+        for earlier in history:
+            base = self.commit(earlier)
+            self.commits.append(base)
         if event == "pull_request":
             self.git("checkout", "-q", "-b", "topic")
             self.commit(changes)
@@ -150,6 +178,11 @@ class Detection(unittest.TestCase):
 
 
 class ChangeDetection(Detection):
+    def setUp(self):
+        super().setUp()
+        # The previous commit has a real successful push run unless a test says otherwise.
+        self.api = lambda path, sha: github_answer(path, sha)
+
     def test_documentation_only_skips_on_push_and_pull_request(self):
         for event in ("push", "pull_request"):
             with self.subTest(event=event):
@@ -230,41 +263,140 @@ class ChangeDetection(Detection):
         self.assertEqual(STEPS[-1]["if"], "steps.changes.outputs.run-tests != 'false'")
 
 
+class PreviousCommitProof(Detection):
+    """A documentation or version push is skipped only on top of code that was really tested."""
+
+    VERSION = {MANIFEST: manifest("1.0.1")}
+    CODE = {"custom_components/example/sensor.py": "A = 2\n"}
+
+    def github(self, runs=None, pulls=(), skipped=()):
+        """runs and skipped/pulls are indexes into the commits made by detect()."""
+        runs = runs or {}
+
+        def respond(path, sha):
+            if path == "/actions/runs/10":
+                return {"workflow_id": 5}
+            if path.startswith("/actions/workflows/5/runs?head_sha="):
+                commit = path.split("head_sha=")[1].split("&")[0]
+                if commit == "b" * 40:
+                    return {"workflow_runs": [run_record(commit, 99, event="pull_request")]}
+                if commit not in self.commits:
+                    return {"workflow_runs": []}
+                index = self.commits.index(commit)
+                changes = runs.get(index)
+                if changes is None:
+                    return {"workflow_runs": []}
+                return {"workflow_runs": [run_record(commit, 100 + index, **changes)]}
+            if path.startswith("/actions/runs/"):
+                index = int(path.split("/")[3]) - 100
+                step = "skipped" if index in skipped else "success"
+                listed = [job(step=step)]
+                return {"jobs": listed, "total_count": 1}
+            if path.startswith("/commits/"):
+                commit = path.split("/")[2]
+                if commit not in self.commits or self.commits.index(commit) not in pulls:
+                    return []
+                return [pull_record(commit)]
+            if path.startswith("/git/commits/"):
+                commit = path.split("/")[3]
+                if commit == "b" * 40:
+                    commit = self.commits[pulls[0]]
+                return {
+                    "tree": {"sha": self.git("rev-parse", commit + "^{tree}")},
+                    "parents": [{"sha": "e" * 40}],
+                }
+            if path.startswith("/compare/"):
+                return {"status": "ahead"}
+            raise OSError("unexpected " + path)
+
+        self.api = respond
+
+    def test_broken_direct_push_is_not_hidden_by_a_version_commit(self):
+        for name, run in {
+            "failed": {"conclusion": "failure"},
+            "cancelled": {"conclusion": "cancelled"},
+            "running": {"status": "in_progress", "conclusion": None},
+            "none": None,
+        }.items():
+            with self.subTest(name=name):
+                self.setUp()
+                self.github(runs={0: {}, 1: run})
+                self.assertEqual(self.detect(self.VERSION, history=[self.CODE]), (True, False))
+
+    def test_version_commit_right_after_a_merge_uses_the_pull_request_run(self):
+        for name, run in {
+            "not started": None,
+            "cancelled": {"conclusion": "cancelled"},
+            "skipped merge push": {},
+        }.items():
+            with self.subTest(name=name):
+                self.setUp()
+                self.github(runs={1: run}, pulls=(1,), skipped=(1,))
+                self.assertEqual(self.detect(self.VERSION, history=[self.CODE]), (False, False))
+                self.assertIn("PR #7", self.summary)
+
+    def test_failed_push_run_outranks_the_pull_request_run(self):
+        self.github(runs={1: {"conclusion": "failure"}}, pulls=(1,))
+        self.assertEqual(self.detect(self.VERSION, history=[self.CODE]), (True, False))
+
+    def test_skipped_successes_are_walked_over_to_the_last_real_result(self):
+        history = [{"README.md": "1"}, {MANIFEST: manifest("1.0.1")}]
+        options = {"history": history, "docs_args": "tests/x.py"}
+        skipped = {1: {}, 2: {}}
+        self.github(runs={0: {}, **skipped}, skipped=(1, 2))
+        # The documentation changed since the last real run, so its check runs again.
+        self.assertEqual(self.detect({MANIFEST: manifest("1.0.2")}, **options), (False, True))
+        self.assertIn(self.commits[0], self.summary)
+        # Without a real result underneath, a chain of skipped successes proves nothing.
+        self.setUp()
+        self.github(runs={0: {}, **skipped}, skipped=(0, 1, 2))
+        self.assertEqual(self.detect({MANIFEST: manifest("1.0.2")}, **options), (True, False))
+
+    def test_unreadable_results_run_the_tests(self):
+        self.api = None
+        self.assertEqual(self.detect(self.VERSION), (True, False))
+
+    def test_walk_is_bounded(self):
+        history = [{"README.md": str(number)} for number in range(10)]
+        self.github(runs={0: {}})
+        self.assertEqual(self.detect({"README.md": "last"}, history=history), (True, False))
+
+
+def pull_record(commit, **changes):
+    return {
+        "number": 7,
+        "merged_at": "2026-01-01T00:00:00Z",
+        "merge_commit_sha": commit,
+        "base": {"ref": "main", "repo": {"full_name": "owner/caller"}},
+        "head": {"sha": "b" * 40},
+        **changes,
+    }
+
+
 class PullRequestProof(Detection):
     CODE = {"custom_components/example/sensor.py": "A = 2\n"}
 
-    def github(self, *, pull=None, tree=None, run=None, previous=None, current=None):
+    def github(
+        self, *, pull=None, tree=None, run=None, previous=None, current=None, ancestry="ahead"
+    ):
         head = "b" * 40
 
         def respond(path, sha):
             if path.startswith(f"/commits/{sha}/pulls"):
-                return [
-                    {
-                        "number": 7,
-                        "merged_at": "2026-01-01T00:00:00Z",
-                        "merge_commit_sha": sha,
-                        "base": {"ref": "main", "repo": {"full_name": "owner/caller"}},
-                        "head": {"sha": head},
-                        **(pull or {}),
-                    }
-                ]
+                return [pull_record(sha, **(pull or {}))]
+            if path == f"/git/commits/{sha}":
+                return {
+                    "tree": {"sha": self.git("rev-parse", "HEAD^{tree}")},
+                    "parents": [{"sha": "e" * 40}],
+                }
             if path == f"/git/commits/{head}":
                 return {"tree": {"sha": tree or self.git("rev-parse", "HEAD^{tree}")}}
+            if path == f"/compare/{'e' * 40}...{head}":
+                return {"status": ancestry}
             if path == "/actions/runs/10":
                 return {"workflow_id": 5}
-            if path.startswith("/actions/workflows/5/runs?event=pull_request&head_sha=" + head):
-                return {
-                    "workflow_runs": [
-                        {
-                            "id": 9,
-                            "head_sha": head,
-                            "status": "completed",
-                            "conclusion": "success",
-                            "html_url": "https://example.invalid/9",
-                            **(run or {}),
-                        }
-                    ]
-                }
+            if path == f"/actions/workflows/5/runs?head_sha={head}&per_page=100&event=pull_request":
+                return {"workflow_runs": [run_record(head, event="pull_request", **(run or {}))]}
             run_id = path.split("/")[3]
             listed = {"10": current or [job()], "9": [job(2)] if previous is None else previous}
             return {"jobs": listed[run_id], "total_count": len(listed[run_id])}
@@ -283,12 +415,13 @@ class PullRequestProof(Detection):
             "not the merge commit": {"pull": {"merge_commit_sha": "c" * 40}},
             "other base": {"pull": {"base": {"ref": "dev", "repo": {"full_name": "owner/caller"}}}},
             "tree differs": {"tree": "d" * 40},
+            "head without the base": {"ancestry": "diverged"},
             "failed run": {"run": {"conclusion": "failure"}},
             "unfinished run": {"run": {"status": "in_progress", "conclusion": None}},
             "missing combination": {"previous": [job(2, name="other")]},
             "failed combination": {"previous": [job(2, conclusion="failure")]},
             "skipped test step": {"previous": [job(2, step="skipped")]},
-            "missing shard": {"current": [job(1), job(3)]},
+            "fewer jobs of this name": {"current": [job(1), job(3)]},
             "own job unknown": {"current": [job(4)]},
         }.items():
             with self.subTest(name=name):
