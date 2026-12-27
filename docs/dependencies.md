@@ -58,6 +58,8 @@ HA domain과 PyPI 배포 이름은 같다고 가정하지 않습니다. HA가 �
 
 `ha-components`는 실제 설치한 HA 패키지의 구성요소 manifest에서 requirements와 명시적 dependencies를 읽습니다. 설치만으로 HA 생명주기 검증이 되는 것은 아닙니다. 네트워크 discovery나 선택 after_dependencies가 필요하면 component 이름을 추가 입력합니다.
 
+`test-profile: ha`는 `ha-components` 입력과 관계없이 설치한 HA의 `bluetooth` 구성요소(와 그 manifest dependencies)의 requirements를 항상 함께 설치합니다. 이미 입력한 경우 중복하지 않으며 `unit` profile에는 적용하지 않습니다. 테스트 플러그인의 `mock_bluetooth_adapters` fixture가 `habluetooth` 내부를 patch하는데 `home-assistant-bluetooth`는 하한(`>=`)만 선언하므로, HA가 `components/bluetooth/manifest.json`에 pin한 버전을 설치하지 않으면 새 `habluetooth` 릴리스만으로 테스트가 실패할 수 있습니다. 리포의 requirements·constraints나 manifest가 `habluetooth` 등을 HA와 다르게 고정하면 resolver 충돌로 설치가 실패하며, 이때 HA pin에 맞춥니다.
+
 ## 공통 도구의 로컬 사용
 
 ```bash

@@ -1,5 +1,9 @@
 # Changelog
 
+## 미발행
+
+- Python 환경 action의 `ha` profile은 설치한 HA의 `bluetooth` 구성요소 requirements를 항상 함께 설치합니다. 상한 없는 `habluetooth`의 새 릴리스가 테스트 플러그인의 Bluetooth fixture를 깨뜨리던 문제를 수정합니다. `habluetooth` 등을 HA pin과 다르게 고정한 소비자는 resolver 충돌이 발생합니다. 중앙 release 참조를 갱신해야 reusable workflow에 적용됩니다.
+
 ## v1.3.1 — 2026-11-16
 
 - 새 exact-head validator 성공 뒤에도 GitHub의 PR 병합 준비 상태를 기다립니다. test merge commit에 연결된 필수 PR 검사가 늦게 완료되던 실제 niimbot 실행에서 보호 규칙을 지키면서 병합이 거절된 경합을 수정합니다.

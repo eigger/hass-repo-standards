@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -182,7 +183,79 @@ class DependencyUpdates(unittest.TestCase):
             self.assertEqual(path.read_text(), original)
 
 
+def fake_ha(root):
+    """Minimal installed-HA layout: bluetooth and the dependency it pulls in."""
+    package = root / "homeassistant"
+    for name, requirements, dependencies in (
+        ("bluetooth", ["habluetooth==1.0"], ["usb"]),
+        ("usb", ["aiousbwatcher==1.0"], []),
+    ):
+        component = package / "components" / name
+        component.mkdir(parents=True)
+        (component / "manifest.json").write_text(
+            json.dumps({"requirements": requirements, "dependencies": dependencies})
+        )
+    return SimpleNamespace(submodule_search_locations=[str(package)])
+
+
 class HAEnvironment(unittest.TestCase):
+    def run_install(self, profile, components):
+        """Run main() and return the pip calls and the resolved component requirements."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "custom_components/example/manifest.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"requirements": []}')
+            (root / "requirements_test.txt").write_text("# fixture\n")
+            (root / "constraints.txt").write_text("# fixture\n")
+            environment = {
+                "INPUT_DOMAIN": "example",
+                "INPUT_REQUIREMENTS": "requirements_test.txt",
+                "INPUT_CONSTRAINTS": "constraints.txt",
+                "INPUT_HA_COMPONENTS": components,
+                "INPUT_TEST_PROFILE": profile,
+                "INPUT_EXPECTED_HA_VERSION": "2026.10.2",
+                "RUNNER_TEMP": str(root),
+            }
+            with (
+                patch.dict("os.environ", environment, clear=True),
+                patch.object(install, "Path", side_effect=lambda path: root / path),
+                patch.object(install.importlib.util, "find_spec", return_value=fake_ha(root)),
+                patch.object(install, "pip") as pip,
+                patch.object(
+                    install, "environment_versions", return_value=("2026.10.2", "0.13.373")
+                ),
+                patch.object(
+                    install,
+                    "component_requirements",
+                    wraps=install.component_requirements,
+                ) as resolve,
+            ):
+                install.main()
+            ha_file = root / "hass-component-requirements.txt"
+            resolved = ha_file.read_text().split() if ha_file.exists() else []
+            names = resolve.call_args.args[1] if resolve.called else []
+            return [list(call.args) for call in pip.call_args_list], resolved, names
+
+    def test_ha_profile_always_installs_bluetooth_requirements(self):
+        calls, resolved, names = self.run_install("ha", "")
+        self.assertEqual(names, ["bluetooth"])
+        self.assertEqual(resolved, ["aiousbwatcher==1.0", "habluetooth==1.0"])
+        self.assertEqual(calls[1][: len(calls[0])], calls[0])
+        self.assertEqual(calls[1][len(calls[0])], "-r")
+        self.assertTrue(calls[1][-1].endswith("hass-component-requirements.txt"))
+        self.assertIn("-c", calls[0])
+        self.assertEqual(calls[2], ["check"])
+
+    def test_listed_bluetooth_is_not_duplicated(self):
+        _, _, names = self.run_install("ha", "usb bluetooth")
+        self.assertEqual(names, ["usb", "bluetooth"])
+
+    def test_unit_profile_does_not_add_bluetooth(self):
+        calls, resolved, names = self.run_install("unit", "")
+        self.assertEqual((resolved, names), ([], []))
+        self.assertEqual([call[0] for call in calls], ["install", "check"])
+
     def test_main_enforces_the_inferred_pin_against_installed_ha(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -196,11 +269,13 @@ class HAEnvironment(unittest.TestCase):
                 "INPUT_TEST_PROFILE": "ha",
                 "RUNNER_TEMP": str(root),
             }
+            spec = fake_ha(root)
             for actual in ("2026.10.1", "2026.10.2"):
                 with (
                     self.subTest(actual=actual),
                     patch.dict("os.environ", environment, clear=True),
                     patch.object(install, "Path", side_effect=lambda path: root / path),
+                    patch.object(install.importlib.util, "find_spec", return_value=spec),
                     patch.object(install, "pip"),
                     patch.object(
                         install, "environment_versions", return_value=(actual, "0.13.373")
