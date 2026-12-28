@@ -66,6 +66,16 @@ name: Python tests
         required: false
         type: string
         default: ''
+      skip-non-code-changes:
+        description: Skip the test steps for documentation, example or manifest-version changes, and for a merge whose tree already passed on its PR
+        required: false
+        type: boolean
+        default: true
+      docs-pytest-args:
+        description: Trusted pytest arguments for tests that read documentation or examples; run when those change without code
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
 jobs:
@@ -100,7 +110,234 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         persist-credentials: false
-    - uses: eigger/hass-repo-standards/actions/python-environment@99daf3cca374fc6474ea6a3262abb8649380c34e # always install HA bluetooth requirements in the ha profile
+        fetch-depth: 2
+    - name: Decide which checks this change needs
+      id: changes
+      env:
+        SKIP_NON_CODE: ${{ inputs.skip-non-code-changes }}
+        EVENT_NAME: ${{ github.event_name }}
+        BEFORE: ${{ github.event.before }}
+        FORCED: ${{ github.event.forced }}
+        DOMAIN: ${{ inputs.domain }}
+        TEST_PROFILE: ${{ inputs.test-profile }}
+        DOCS_PYTEST_ARGS: ${{ inputs.docs-pytest-args }}
+        CHECK_RUN_ID: ${{ job.check_run_id }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        python3 - <<'CHANGES'
+        import ast, functools, json, os, re, subprocess, urllib.request
+        from pathlib import Path
+
+        DOCS = (".md", ".markdown", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+        TEST_STEP = "Run tests"
+        HISTORY = 10
+
+        def git(*args):
+            return subprocess.check_output(["git", *args])
+
+        def base_commit():
+            event = os.environ["EVENT_NAME"]
+            if event == "pull_request":
+                if len(git("rev-list", "--parents", "-n", "1", "HEAD").split()) != 3:
+                    raise ValueError("checkout is not a pull request merge commit")
+                return "HEAD^1"
+            if event == "push":
+                before = os.environ["BEFORE"]
+                if os.environ["FORCED"] == "true" or not re.fullmatch(r"[0-9a-f]{40}", before) or not before.strip("0"):
+                    raise ValueError("push has no usable previous commit")
+                git("fetch", "--quiet", "--no-tags", "--depth=" + str(HISTORY + 1), "origin", before)
+                return before
+            raise ValueError(event + " always runs the tests")
+
+        def manifest_without_version(ref, path):
+            data = json.loads(git("show", ref + ":" + path))
+            del data["version"]
+            return json.dumps(data, sort_keys=True)
+
+        def has_payload_contract():
+            # An imagespec requirement behind a marker may be inactive here, so it does not count.
+            if os.environ["TEST_PROFILE"] != "ha":
+                return False
+            component = Path("custom_components") / os.environ["DOMAIN"]
+            manifest = json.loads((component / "manifest.json").read_text())
+            declared = [
+                r for r in manifest.get("requirements", [])
+                if re.split(r"[^A-Za-z0-9._-]", r.strip(), maxsplit=1)[0].lower() == "imagespec"
+            ]
+            if declared:
+                return any(";" not in r for r in declared)
+            for path in component.rglob("*.py"):
+                for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+                    if isinstance(node, ast.Import):
+                        names = [a.name for a in node.names]
+                    elif isinstance(node, ast.ImportFrom) and node.level == 0:
+                        names = [node.module or ""]
+                    else:
+                        continue
+                    if any(name.split(".")[0] == "imagespec" for name in names):
+                        return True
+            return False
+
+        def classify(base, ref):
+            output = git("diff", "--name-only", "--no-renames", "-z", base, ref, "--")
+            paths = [os.fsdecode(p) for p in output.split(b"\0") if p]
+            if not paths:
+                return True, False, "the comparison is empty"
+            manifest = "custom_components/" + os.environ["DOMAIN"] + "/manifest.json"
+            docs, examples = [], []
+            for path in paths:
+                if path.startswith("docs/") and path.lower().endswith(DOCS):
+                    docs.append(path)
+                elif "/" not in path and path.lower().endswith(".md"):
+                    docs.append(path)
+                elif path.startswith("examples/"):
+                    examples.append(path)
+                elif path != manifest or manifest_without_version(base, path) != manifest_without_version(ref, path):
+                    return True, False, "code, test or configuration files changed"
+            if not docs and not examples:
+                return False, False, "only the integration manifest version changed"
+            own_tests = bool(os.environ["DOCS_PYTEST_ARGS"].strip())
+            payload = has_payload_contract()
+            if not own_tests and any(not (payload and p.startswith("examples/payload/")) for p in examples):
+                return True, False, "examples changed and no example check covers them"
+            if payload or own_tests:
+                return False, True, "only documentation or examples changed; their checks still run"
+            return False, False, "only documentation changed and there is no documentation check"
+
+        def api(path):
+            # Public repositories answer with the caller's read-only token. Any refusal runs the tests.
+            request = urllib.request.Request(
+                os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"] + path,
+                headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"},
+            )
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+
+        def jobs(run_id):
+            found, page = [], 1
+            while True:
+                data = api("/actions/runs/" + str(run_id) + "/jobs?filter=latest&per_page=100&page=" + str(page))
+                found += data["jobs"]
+                if not data["jobs"] or len(found) >= data["total_count"]:
+                    return found
+                page += 1
+
+        @functools.lru_cache(maxsize=None)
+        def this_job():
+            current = jobs(os.environ["GITHUB_RUN_ID"])
+            names = [j["name"] for j in current if str(j["id"]) == os.environ["CHECK_RUN_ID"]]
+            if len(names) != 1:
+                raise ValueError("cannot identify this job in the run")
+            workflow = api("/actions/runs/" + os.environ["GITHUB_RUN_ID"])["workflow_id"]
+            return workflow, names[0], sum(j["name"] == names[0] for j in current)
+
+        def workflow_runs(commit, query=""):
+            path = "/actions/workflows/" + str(this_job()[0]) + "/runs?head_sha=" + commit + "&per_page=100" + query
+            return [
+                r for r in api(path)["workflow_runs"]
+                if r["head_sha"] == commit and str(r["id"]) != os.environ["GITHUB_RUN_ID"]
+            ]
+
+        def really_tested(run):
+            # A successful run proves nothing for a job that skipped its test step.
+            if run["status"] != "completed" or run["conclusion"] != "success":
+                return False
+            _, name, count = this_job()
+            same = [j for j in jobs(run["id"]) if j["name"] == name]
+            return len(same) >= count and all(
+                j["conclusion"] == "success"
+                and any(s["name"] == TEST_STEP and s["conclusion"] == "success" for s in j["steps"])
+                for j in same
+            )
+
+        def pull_request_proof(commit):
+            # A merge commit with the same tree as a PR head that contained the base and passed.
+            branch = os.environ["GITHUB_REF"][len("refs/heads/"):]
+            pulls = [
+                p for p in api("/commits/" + commit + "/pulls?per_page=100")
+                if p["merged_at"] and p["merge_commit_sha"] == commit
+                and p["base"]["ref"] == branch
+                and p["base"]["repo"]["full_name"] == os.environ["GITHUB_REPOSITORY"]
+            ]
+            if len(pulls) != 1:
+                return None
+            head = pulls[0]["head"]["sha"]
+            merged = api("/git/commits/" + commit)
+            if api("/git/commits/" + head)["tree"]["sha"] != merged["tree"]["sha"]:
+                return None
+            if api("/compare/" + merged["parents"][0]["sha"] + "..." + head)["status"] not in ("ahead", "identical"):
+                return None
+            runs = workflow_runs(head, "&event=pull_request")
+            run = max(runs, key=lambda r: r["id"]) if runs else None
+            if run is None or not really_tested(run):
+                return None
+            return "tree " + merged["tree"]["sha"] + " passed the tests on PR #" + str(pulls[0]["number"]) + " (" + run["html_url"] + ")"
+
+        def tested(commit):
+            # PR runs test a merge with their base, so only other events speak for a commit directly.
+            runs = [r for r in workflow_runs(commit) if r["event"] in ("push", "workflow_dispatch", "schedule")]
+            if runs:
+                run = max(runs, key=lambda r: r["id"])
+                if run["conclusion"] in ("failure", "timed_out", "startup_failure"):
+                    raise ValueError("the latest run of " + commit + " failed (" + run["html_url"] + ")")
+                if really_tested(run):
+                    return "commit " + commit + " passed the tests (" + run["html_url"] + ")"
+            return pull_request_proof(commit)
+
+        def last_tested(commit):
+            # Walk back over commits that changed no code until one has a real test result.
+            for _ in range(HISTORY):
+                proof = tested(commit)
+                if proof:
+                    return commit, proof
+                parent = git("rev-parse", commit + "^1").decode().strip()
+                if git("rev-parse", parent + "^{tree}") != git("rev-parse", commit + "^{tree}") and classify(parent, commit)[0]:
+                    break
+                commit = parent
+            raise ValueError("no test result vouches for the code before this push")
+
+        def decide():
+            base = base_commit()
+            result = classify(base, "HEAD")
+            if result[0] or os.environ["EVENT_NAME"] != "push":
+                return result
+            try:
+                commit, proof = last_tested(git("rev-parse", base).decode().strip())
+            except Exception as err:
+                return True, False, "cannot skip: " + str(err)
+            # Documentation checks cover everything since the code was last tested.
+            run_tests, doc_checks, reason = classify(commit, "HEAD")
+            return run_tests, doc_checks, reason + "; " + proof
+
+        run_tests, doc_checks, reason = True, False, "skip-non-code-changes is disabled"
+        if os.environ["SKIP_NON_CODE"] == "true":
+            try:
+                run_tests, doc_checks, reason = decide()
+            except Exception as err:
+                reason = "change detection: " + str(err)
+            if run_tests:
+                try:
+                    proof = None
+                    if (
+                        os.environ["EVENT_NAME"] == "push"
+                        and os.environ["FORCED"] != "true"
+                        and os.environ["GITHUB_REF"].startswith("refs/heads/")
+                    ):
+                        proof = pull_request_proof(os.environ["GITHUB_SHA"])
+                    if proof:
+                        run_tests, reason = False, proof
+                except Exception as err:
+                    print("Could not verify the pull request result: " + str(err))
+        print(("Running" if run_tests else "Skipping") + " the full tests: " + reason)
+        with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+            stream.write("run-tests=" + str(run_tests).lower() + "\n")
+            stream.write("doc-checks=" + str(doc_checks).lower() + "\n")
+        if not run_tests and os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as stream:
+                stream.write("### Full tests were not run\n\nReason: " + reason + ".\n")
+        CHANGES
+    - if: steps.changes.outputs.run-tests != 'false' || steps.changes.outputs.doc-checks == 'true'
+      uses: eigger/hass-repo-standards/actions/python-environment@99daf3cca374fc6474ea6a3262abb8649380c34e # always install HA bluetooth requirements in the ha profile
       with:
         domain: ${{ inputs.domain }}
         python-version: ${{ matrix.python }}
@@ -113,6 +350,7 @@ jobs:
         test-profile: ${{ inputs.test-profile }}
     - name: Detect documented payload contract
       id: payload
+      if: steps.changes.outputs.run-tests != 'false' || steps.changes.outputs.doc-checks == 'true'
       env:
         DOMAIN: ${{ inputs.domain }}
         TEST_PROFILE: ${{ inputs.test-profile }}
@@ -191,7 +429,23 @@ jobs:
             raise ValueError("Refuse to remove a changed tooling path")
         shutil.rmtree(path)
         CLEAN
-    - env:
+    - name: Run caller documentation and example tests
+      if: steps.changes.outputs.doc-checks == 'true' && inputs.docs-pytest-args != ''
+      env:
+        DOCS_PYTEST_ARGS: ${{ inputs.docs-pytest-args }}
+        DOMAIN: ${{ inputs.domain }}
+        PAYLOAD_CONTRACT: ${{ steps.payload.outputs.required }}
+      run: |
+        python - <<'DOCTESTS'
+        import os, shlex, subprocess, sys
+        arguments = shlex.split(os.environ["DOCS_PYTEST_ARGS"])
+        if os.environ.get("PAYLOAD_CONTRACT") == "true":
+            arguments.append("--ignore=tests/components/" + os.environ["DOMAIN"] + "/test_payload_examples.py")
+        subprocess.run([sys.executable, "-m", "pytest", *arguments], check=True)
+        DOCTESTS
+    - name: Run tests
+      if: steps.changes.outputs.run-tests != 'false'
+      env:
         PYTEST_ARGS: ${{ inputs.pytest-args }}
         TEST_PROFILE: ${{ inputs.test-profile }}
         DOMAIN: ${{ inputs.domain }}

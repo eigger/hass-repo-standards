@@ -1,5 +1,11 @@
 # Changelog
 
+## 미발행
+
+- 재사용 workflow `python-tests.yml`은 실질적인 코드 변경이 있을 때만 전체 pytest를 실행합니다. `docs/**` Markdown·이미지, 루트 `*.md`, `examples/**`, manifest `version`만 바뀐 PR·push와, PR에서 테스트가 실제로 통과한 것과 같은 tree의 merge push는 생략합니다. push의 문서·버전 생략은 이전 코드에 실제 테스트 결과가 있을 때만 적용합니다. job·check 이름과 lint, caller 권한은 그대로입니다.
+- 문서·예제 변경에는 payload contract와 새 입력 `docs-pytest-args`의 리포 자체 테스트를 따로 실행합니다. 새 입력 `skip-non-code-changes: false`로 생략을 끕니다.
+- **조치 필요**: 문서·예제를 읽는 테스트가 있는 리포(hass-ble-esl의 `tests/components/ble_esl/test_payload_limits.py`와 `test_examples.py`)는 이 버전 참조를 갱신한 뒤 `docs-pytest-args`를 추가해야 합니다. 그 전에는 문서만 바뀐 실행에서 해당 테스트가 돌지 않습니다. 판정 조건과 한계는 [CI 규칙](docs/ci.md#테스트-생략)을 따릅니다.
+
 ## v1.3.4 — 2026-12-28
 
 - Python 환경 action의 `ha` profile은 설치한 HA의 `bluetooth` 구성요소 requirements를 항상 함께 설치합니다. 상한 없는 `habluetooth`의 새 릴리스가 테스트 플러그인의 Bluetooth fixture를 깨뜨리던 문제를 수정합니다. `habluetooth` 등을 HA pin과 다르게 고정한 소비자는 resolver 충돌이 발생합니다. 중앙 release 참조를 갱신해야 reusable workflow에 적용됩니다.
