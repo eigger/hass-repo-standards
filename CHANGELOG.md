@@ -1,6 +1,6 @@
 # Changelog
 
-## 미발행
+## v1.4.0 — 2026-12-28
 
 - 재사용 workflow `python-tests.yml`은 실질적인 코드 변경이 있을 때만 전체 pytest를 실행합니다. `docs/**` Markdown·이미지, 루트 `*.md`, `examples/**`, manifest `version`만 바뀐 PR·push와, PR에서 테스트가 실제로 통과한 것과 같은 tree의 merge push는 생략합니다. push의 문서·버전 생략은 이전 코드에 실제 테스트 결과가 있을 때만 적용합니다. job·check 이름과 lint, caller 권한은 그대로입니다.
 - 문서·예제 변경에는 payload contract와 새 입력 `docs-pytest-args`의 리포 자체 테스트를 따로 실행합니다. 새 입력 `skip-non-code-changes: false`로 생략을 끕니다.
