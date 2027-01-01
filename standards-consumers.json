@@ -1,7 +1,7 @@
 {
   "owner": "eigger",
   "repositories": [
-    "hass-atflee", "hass-ble-esl", "hass-ble-led-sign", "hass-catprinter",
+    "hass-atflee", "hass-ble-esl", "hass-ble-led-sign", "hass-bluadio", "hass-catprinter",
     "hass-chirp", "hass-esphome-ota", "hass-garage", "hass-homelife", "hass-icscale", "hass-jaalee",
     "hass-kibble", "hass-kma", "hass-kocom-smarthome", "hass-lywsd02",
     "hass-magic-caster-wand", "hass-marklife", "hass-melk-light", "hass-minibig",
