@@ -81,7 +81,7 @@ jobs:
         ref: ${{ steps.repository.outputs.branch }}
         persist-credentials: false
     - id: update
-      uses: eigger/hass-repo-standards/actions/update-manifest@39463345df66063305065891c32b184c41cfadc4 # validated updater implementation
+      uses: eigger/hass-repo-standards/actions/update-manifest@fea0ccb1a8457672a21750ed84c27fb1875742f5 # validated updater implementation
       with:
         domain: ${{ inputs.domain }}
         packages: ${{ inputs.packages }}
