@@ -337,7 +337,7 @@ jobs:
                 stream.write("### Full tests were not run\n\nReason: " + reason + ".\n")
         CHANGES
     - if: steps.changes.outputs.run-tests != 'false' || steps.changes.outputs.doc-checks == 'true'
-      uses: eigger/hass-repo-standards/actions/python-environment@99daf3cca374fc6474ea6a3262abb8649380c34e # always install HA bluetooth requirements in the ha profile
+      uses: eigger/hass-repo-standards/actions/python-environment@d855f4f0627929fbdb54a5642a4e3c58325f532a # always install HA bluetooth requirements in the ha profile
       with:
         domain: ${{ inputs.domain }}
         python-version: ${{ matrix.python }}
