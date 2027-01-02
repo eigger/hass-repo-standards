@@ -81,13 +81,13 @@ jobs:
         ref: ${{ steps.repository.outputs.branch }}
         persist-credentials: false
     - id: update
-      uses: eigger/hass-repo-standards/actions/update-manifest@39463345df66063305065891c32b184c41cfadc4 # validated updater implementation
+      uses: eigger/hass-repo-standards/actions/update-manifest@fea0ccb1a8457672a21750ed84c27fb1875742f5 # validated updater implementation
       with:
         domain: ${{ inputs.domain }}
         packages: ${{ inputs.packages }}
         allow-major: ${{ inputs.allow-major }}
     - if: steps.update.outputs.updated == 'true'
-      uses: eigger/hass-repo-standards/actions/python-environment@99daf3cca374fc6474ea6a3262abb8649380c34e # always install HA bluetooth requirements in the ha profile
+      uses: eigger/hass-repo-standards/actions/python-environment@d855f4f0627929fbdb54a5642a4e3c58325f532a # always install HA bluetooth requirements in the ha profile
       with:
         domain: ${{ inputs.domain }}
         python-version: ${{ inputs.python-version }}
@@ -194,7 +194,7 @@ jobs:
     - name: Create or update one dependency PR
       # Also synchronize an existing PR when no change remains. The default
       # success() guard still prevents this step after update/validation failures.
-      uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8
+      uses: peter-evans/create-pull-request@e5b5aa8e18f676760a46ca8f5678522165749f77 # v8
       with:
         token: ${{ github.token }}
         base: ${{ steps.repository.outputs.branch }}
